@@ -1,5 +1,6 @@
 """Unified Entrypoint Launcher for the AI-Vault JavaScript Zero-Trust Console & FastAPI Gateway."""
 
+import os
 import sys
 from pathlib import Path
 
@@ -11,8 +12,10 @@ if str(PROJECT_ROOT) not in sys.path:
 
 
 def main() -> None:
-    """Launch the FastAPI gateway serving the JavaScript Zero-Trust Web Console at http://127.0.0.1:8000."""
-    uvicorn.run("gateway.api:app", host="127.0.0.1", port=8000, reload=False)
+    """Launch the FastAPI gateway serving the JavaScript Zero-Trust Web Console."""
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "8000"))
+    uvicorn.run("gateway.api:app", host=host, port=port, reload=False)
 
 
 if __name__ == "__main__":

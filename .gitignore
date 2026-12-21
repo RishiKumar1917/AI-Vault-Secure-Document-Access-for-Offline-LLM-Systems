@@ -26,6 +26,9 @@ data/*.db
 
 # Temp / Local documents
 *.pdf
+!data/sample_documents/stealth_startup_roadmap.pdf
+data/redacted_images/
+scratch/
 .DS_Store
 Thumbs.db
 

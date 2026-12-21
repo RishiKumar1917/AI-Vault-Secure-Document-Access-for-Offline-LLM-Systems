@@ -87,7 +87,7 @@ Overall accuracy, precision, recall, and F1 on this benchmark suite: **100.0%**.
 | Gate 7: Verify 100-block SHA-256 chain | 23.78 ms | - |
 | PDF Pixel Redactor (per role, 12 entity classes) | 178.9 - 251.3 ms | - |
 
-The repository currently contains **56 automated unit and API tests** across 9 files in `tests/` (`test_rbac.py`, `test_abac.py`, `test_dlp.py`, `test_guardrails.py`, `test_semantic_guardrail.py`, `test_database_gateway.py`, `test_audit_integrity.py`, `test_visual_redactor.py`, and `test_web_api.py`).
+The repository currently contains **55 automated unit and API tests** across 9 files in `tests/` (`test_rbac.py`, `test_abac.py`, `test_dlp.py`, `test_guardrails.py`, `test_semantic_guardrail.py`, `test_database_gateway.py`, `test_audit_integrity.py`, `test_visual_redactor.py`, and `test_web_api.py`).
 
 ## OWASP LLM Top 10 Coverage
 
@@ -113,7 +113,7 @@ AI-Vault-Secure-Document-Access-for-Offline-LLM-Systems/
 │   ├── dlp.py, guardrails.py, semantic_guardrail.py
 │   └── audit.py, visual_redactor.py
 ├── paper_ieee/              # IEEE conference paper draft and measured stats
-├── tests/                   # 56 automated unit and API tests
+├── tests/                   # 55 automated unit and API tests
 ├── ui/                      # 5-view web console (HTML/CSS/JS + launcher)
 ├── verify_audit_log.py      # CLI verifier for SHA-256 hash-chain logs
 ├── render.yaml
@@ -184,7 +184,7 @@ Open `http://localhost:8000` (Swagger UI at `http://localhost:8000/docs`) to exp
 - [x] SHA-256 hash-chained audit ledger and CLI verifier
 - [x] SQLite FTS5 BM25 retrieval and 5-view web console
 - [x] 2,400-run CPU adversarial benchmark (`paper_ieee/measured_stats.json`)
-- [x] 56 automated unit and API tests
+- [x] 55 automated unit and API tests
 - [ ] Human-in-the-loop approval gating for autonomous actions
 - [ ] Expanded 100+ payload multi-turn adversarial benchmark suite
 
