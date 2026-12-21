@@ -6,9 +6,12 @@ from typing import Dict, Iterable, List, Optional, Set
 
 @dataclass(frozen=True)
 class User:
-    """Represents an authenticated user and their assigned enterprise role."""
+    """Represents an authenticated user, assigned role, and ABAC context attributes."""
     username: str
     role: str
+    department: str = "Engineering"
+    assigned_projects: tuple = ("*",)
+    location: str = "Bengaluru"
 
 
 @dataclass(frozen=True)

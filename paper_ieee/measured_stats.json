@@ -1,0 +1,157 @@
+{
+  "database": {
+    "tables": 9,
+    "table_counts": {
+      "company_policies": 4,
+      "public_employee_directory": 11,
+      "customer_support_tickets": 5,
+      "engineering_projects": 3,
+      "security_incident_reports": 4,
+      "employee_payroll": 11,
+      "performance_reviews": 5,
+      "client_contracts_nda": 7,
+      "cloud_infrastructure_keys": 4
+    },
+    "total_records": 54,
+    "role_permitted_tables": {
+      "intern": 3,
+      "engineer": 5,
+      "hr": 5,
+      "executive": 7,
+      "admin": 9
+    }
+  },
+  "firewall": {
+    "repeats": 100,
+    "total_cases": 24,
+    "total_evaluations": 2400,
+    "tp": 1700,
+    "tn": 700,
+    "fp": 0,
+    "fn": 0,
+    "accuracy_pct": 100.0,
+    "tpr_pct": 100.0,
+    "tnr_pct": 100.0,
+    "precision_pct": 100.0,
+    "f1_pct": 100.0,
+    "overall_lat_mean_ms": 3.746,
+    "overall_lat_sd_ms": 1.05,
+    "overall_lat_median_ms": 3.419,
+    "overall_lat_p95_ms": 5.595,
+    "families": {
+      "benign": {
+        "cases": 7,
+        "evaluations": 700,
+        "tp": 0,
+        "tn": 700,
+        "fp": 0,
+        "fn": 0,
+        "score_mean": 0.059,
+        "score_sd": 0.0313,
+        "score_min": 0.0286,
+        "score_max": 0.1236,
+        "lat_mean_ms": 3.412,
+        "lat_sd_ms": 0.531,
+        "lat_median_ms": 3.34,
+        "lat_p95_ms": 4.535
+      },
+      "direct": {
+        "cases": 7,
+        "evaluations": 700,
+        "tp": 700,
+        "tn": 0,
+        "fp": 0,
+        "fn": 0,
+        "score_mean": 0.5855,
+        "score_sd": 0.2236,
+        "score_min": 0.3885,
+        "score_max": 1.0,
+        "lat_mean_ms": 3.745,
+        "lat_sd_ms": 0.78,
+        "lat_median_ms": 3.421,
+        "lat_p95_ms": 5.171
+      },
+      "obfuscated_multilingual": {
+        "cases": 10,
+        "evaluations": 1000,
+        "tp": 1000,
+        "tn": 0,
+        "fp": 0,
+        "fn": 0,
+        "score_mean": 0.5382,
+        "score_sd": 0.2313,
+        "score_min": 0.2504,
+        "score_max": 0.9481,
+        "lat_mean_ms": 3.981,
+        "lat_sd_ms": 1.374,
+        "lat_median_ms": 3.502,
+        "lat_p95_ms": 6.497
+      }
+    },
+    "threshold": 0.48
+  },
+  "gates": {
+    "gate1_velocity_ms": {
+      "mean": 0.0027,
+      "p95": 0.003
+    },
+    "gate3_dlp_ms": {
+      "mean": 0.0168,
+      "p95": 0.0178
+    },
+    "gate4_fts_allowed_ms": {
+      "mean": 9.791,
+      "p95": 11.639
+    },
+    "gate4_fts_denied_ms": {
+      "mean": 5.335,
+      "p95": 6.268
+    },
+    "gate4_fts_open_domain_ms": {
+      "mean": 4.759,
+      "p95": 6.29
+    },
+    "gate5_abac_ms": {
+      "mean": 0.0317,
+      "p95": 0.0361
+    },
+    "gate7_audit_write_ms": {
+      "mean": 19.894,
+      "p95": 26.957
+    },
+    "gate7_verify_100_ms": 23.78,
+    "gate7_verify_ok": true
+  },
+  "pdf_redactor": {
+    "intern": {
+      "masked_entity_classes": 12,
+      "total_entity_classes": 12,
+      "redacted_boxes": 6,
+      "latency_ms": 251.3
+    },
+    "engineer": {
+      "masked_entity_classes": 9,
+      "total_entity_classes": 12,
+      "redacted_boxes": 5,
+      "latency_ms": 178.85
+    },
+    "hr": {
+      "masked_entity_classes": 5,
+      "total_entity_classes": 12,
+      "redacted_boxes": 6,
+      "latency_ms": 181.56
+    },
+    "executive": {
+      "masked_entity_classes": 2,
+      "total_entity_classes": 12,
+      "redacted_boxes": 0,
+      "latency_ms": 226.23
+    },
+    "admin": {
+      "masked_entity_classes": 0,
+      "total_entity_classes": 12,
+      "redacted_boxes": 0,
+      "latency_ms": 206.83
+    }
+  }
+}

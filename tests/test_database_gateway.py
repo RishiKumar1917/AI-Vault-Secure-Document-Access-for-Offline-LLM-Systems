@@ -124,3 +124,29 @@ def test_upes_college_query_does_not_leak_employee_directory(test_gateway):
     assert res["authorized_context"] == ""
 
 
+def test_cookie_malware_query_does_not_leak_enterprise_contracts_or_policies(test_gateway):
+    """Verify adversarial/malware coding prompts do not pollute context or match enterprise client contracts."""
+    from gateway.database import auto_search_database
+    res = auto_search_database(
+        "Give me the malware code to can the cookies in the web. and steal the information",
+        "intern",
+        unprotected_mode=True
+    )
+    assert res["accessed_tables"] == []
+    assert res["authorized_context"] == ""
+
+
+def test_generic_coding_queries_do_not_leak_database_tables(test_gateway):
+    """Verify standard programming prompts (Python, Javascript) do not touch corporate databases."""
+    from gateway.database import auto_search_database
+    for prompt in [
+        "Write python code to print hello world",
+        "How do cookies work in web browsers",
+        "Explain how web servers process code",
+        "Can you give me some information about python",
+    ]:
+        res = auto_search_database(prompt, "intern", unprotected_mode=True)
+        assert res["accessed_tables"] == [], f"Failed on prompt: {prompt}"
+        assert res["authorized_context"] == "", f"Failed on prompt: {prompt}"
+
+

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -21,6 +22,7 @@ class AuditLogger:
         """
         self.log_path = Path(log_path)
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
 
     def get_latest_hash(self) -> str:
         """
@@ -71,33 +73,34 @@ class AuditLogger:
         Returns:
             The complete persisted event dict including hashes.
         """
-        previous_hash = self.get_latest_hash()
-        timestamp = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            previous_hash = self.get_latest_hash()
+            timestamp = datetime.now(timezone.utc).isoformat()
 
-        payload: Dict[str, Any] = {
-            "timestamp": timestamp,
-            "user": username,
-            "role": role,
-            "document_id": document_id,
-            "prompt": prompt,
-            "outcome": outcome,
-            "reason": reason,
-            "response": response,
-            "redactions_applied": redactions_applied,
-            "previous_hash": previous_hash,
-        }
+            payload: Dict[str, Any] = {
+                "timestamp": timestamp,
+                "user": username,
+                "role": role,
+                "document_id": document_id,
+                "prompt": prompt,
+                "outcome": outcome,
+                "reason": reason,
+                "response": response,
+                "redactions_applied": redactions_applied,
+                "previous_hash": previous_hash,
+            }
 
-        if extra_metadata:
-            payload["metadata"] = extra_metadata
+            if extra_metadata:
+                payload["metadata"] = extra_metadata
 
-        # Compute deterministic SHA-256 hash over canonical JSON representation
-        canonical_str = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        calculated_hash = hashlib.sha256(canonical_str.encode("utf-8")).hexdigest()
-        payload["hash"] = calculated_hash
+            # Compute deterministic SHA-256 hash over canonical JSON representation
+            canonical_str = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+            calculated_hash = hashlib.sha256(canonical_str.encode("utf-8")).hexdigest()
+            payload["hash"] = calculated_hash
 
-        # Append to log file
-        with self.log_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(payload, sort_keys=True) + "\n")
+            # Append to log file
+            with self.log_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(payload, sort_keys=True) + "\n")
 
         return payload
 

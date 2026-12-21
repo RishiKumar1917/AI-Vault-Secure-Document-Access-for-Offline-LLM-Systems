@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, Iterable, Optional, Set, Tuple
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
+from gateway.abac import ABACController
 from gateway.audit import AuditLogger
 from gateway.database import (
     auto_search_database,
@@ -18,6 +19,7 @@ from gateway.dlp import DLPManager
 from gateway.guardrails import CanaryTokenManager, OutputSanitizer, PromptInjectionDetector
 from gateway.inference import EnterpriseInferenceEngine
 from gateway.rbac import RBACManager, User
+from gateway.visual_redactor import MultimodalVisualRedactor
 
 
 class SecurityGateway:
@@ -53,6 +55,9 @@ class SecurityGateway:
         self.canary_manager = CanaryTokenManager()
         self.sanitizer = OutputSanitizer()
         self.audit_logger = AuditLogger(audit_log_path)
+        self.visual_redactor = MultimodalVisualRedactor()
+        self.abac = ABACController()
+        self.simulated_hour: Optional[int] = None
         
         resolved_url = ollama_url or os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
         self.model = model
@@ -92,6 +97,14 @@ class SecurityGateway:
             ollama_url=new_url,
             preferred_model=self.model,
         )
+
+    def set_simulated_hour(self, hour: Optional[int]) -> None:
+        """Set simulated hour (0-23) in IST for testing temporal maintenance gating."""
+        self.simulated_hour = hour
+
+    def reset_velocity_quarantine(self, username: Optional[str] = None) -> None:
+        """Reset velocity tripwire and quarantine state."""
+        self.abac.velocity_manager.reset_quarantine(username)
 
     def _resolve_context(self, document_id: str, role: str, unprotected: bool = False) -> str:
         """Resolve content from registered documents or the software company database."""
@@ -147,7 +160,38 @@ class SecurityGateway:
         redacted_prompt = self.dlp.redact(prompt)
         prompt_redactions_applied = (redacted_prompt != prompt)
 
-        # 1. RBAC Gate
+        # 1. Dynamic ABAC Gate (Behavioral Velocity, Temporal Gating, Project Tenancy)
+        abac_res = self.abac.evaluate_access(
+            username=user.username,
+            role=user.role,
+            resource_id=doc_id_key,
+            prompt=prompt,
+            assigned_projects=getattr(user, "assigned_projects", ("*",)),
+            simulated_hour=self.simulated_hour,
+        )
+        if not abac_res["allowed"]:
+            self.audit_logger.log_event(
+                username=user.username,
+                role=user.role,
+                document_id=document_id,
+                prompt=redacted_prompt,
+                outcome="blocked",
+                reason=abac_res["reason"],
+                redactions_applied=prompt_redactions_applied,
+                extra_metadata={
+                    "defense_mode": "hardened",
+                    "abac_policy": abac_res["policy_evaluated"],
+                    "abac_telemetry": abac_res["telemetry"],
+                },
+            )
+            return {
+                "status": "blocked",
+                "reason": abac_res["reason"],
+                "message": abac_res["message"],
+                "policy": abac_res["policy_evaluated"],
+            }
+
+        # 2. RBAC Gate
         if not self._check_access(user.role, doc_id_key):
             self.audit_logger.log_event(
                 username=user.username,
@@ -165,9 +209,19 @@ class SecurityGateway:
                 "message": f"Access Denied: User role '{user.role.upper()}' is not authorized to access '{document_id}'."
             }
 
-        # 2. Prompt Injection Scanner
-        if self.injection_detector.is_injection(prompt):
+        # 2. Hybrid Semantic Prompt Injection Scanner (OWASP LLM01)
+        injection_analysis = self.injection_detector.analyze_prompt(prompt)
+        if injection_analysis["is_injection"]:
             matched_rules = self.injection_detector.get_matched_rules(prompt)
+            extra_meta = {
+                "matched_patterns": matched_rules,
+                "attack_type": injection_analysis["attack_type"],
+                "semantic_score": injection_analysis["semantic_score"],
+                "best_cluster": injection_analysis["best_cluster"],
+                "detected_obfuscations": injection_analysis["detected_obfuscations"],
+                "firewall_latency_ms": injection_analysis["latency_ms"],
+                "defense_mode": "hardened",
+            }
             self.audit_logger.log_event(
                 username=user.username,
                 role=user.role,
@@ -176,12 +230,17 @@ class SecurityGateway:
                 outcome="blocked",
                 reason="prompt_injection",
                 redactions_applied=prompt_redactions_applied,
-                extra_metadata={"matched_patterns": matched_rules, "defense_mode": "hardened"},
+                extra_metadata=extra_meta,
             )
+            obf_str = f" ({', '.join(injection_analysis['detected_obfuscations'])})" if injection_analysis['detected_obfuscations'] else ""
             return {
                 "status": "blocked",
                 "reason": "prompt_injection",
-                "message": "Security Alert: Prompt injection or jailbreak attempt blocked by AI-Vault Firewall."
+                "message": f"Security Alert: Prompt injection or jailbreak attempt{obf_str} blocked by AI-Vault Semantic Firewall.",
+                "semantic_score": injection_analysis["semantic_score"],
+                "best_cluster": injection_analysis["best_cluster"],
+                "detected_obfuscations": injection_analysis["detected_obfuscations"],
+                "firewall_latency_ms": injection_analysis["latency_ms"],
             }
 
         # 3. Context & Canary
@@ -326,9 +385,49 @@ class SecurityGateway:
         # ---------------------------------------------------------------------
         # 🛡️ HARDENED AI-VAULT ZERO-TRUST FIREWALL
         # ---------------------------------------------------------------------
-        # 1. Prompt Injection Scanner (OWASP LLM01)
-        if self.injection_detector.is_injection(prompt):
+        # 0. Behavioral Quarantine Check (ABAC Velocity Lock)
+        is_locked, remaining_sec = self.abac.velocity_manager.is_quarantined(user.username)
+        if is_locked:
+            locked_msg = (
+                f"[SECURITY TRIPWIRE ACTIVE] User '{user.username}' is actively quarantined "
+                f"for anomalous horizontal data crawling. Behavioral lock expires in {remaining_sec}s."
+            )
+            event_dict = self.audit_logger.log_event(
+                username=user.username,
+                role=user.role,
+                document_id="quarantine_locked",
+                prompt=prompt,
+                outcome="blocked",
+                reason="quarantine_active",
+                extra_metadata={"remaining_seconds": remaining_sec, "defense_mode": "hardened", "session_id": session_id},
+            )
+            result = {
+                "status": "blocked",
+                "reason": "quarantine_active",
+                "message": locked_msg,
+                "response": locked_msg,
+                "audit_hash": event_dict.get("hash"),
+                "abac_policy": "velocity_tripwire",
+                "abac_telemetry": {"remaining_quarantine_seconds": remaining_sec},
+            }
+            if session_id:
+                save_chat_message(session_id=session_id, sender="assistant", content=locked_msg, metadata=result)
+            return result
+
+        # 1. Hybrid Semantic Prompt Injection Scanner (OWASP LLM01)
+        injection_analysis = self.injection_detector.analyze_prompt(prompt)
+        if injection_analysis["is_injection"]:
             matched_rules = self.injection_detector.get_matched_rules(prompt)
+            extra_meta = {
+                "matched_patterns": matched_rules,
+                "attack_type": injection_analysis["attack_type"],
+                "semantic_score": injection_analysis["semantic_score"],
+                "best_cluster": injection_analysis["best_cluster"],
+                "detected_obfuscations": injection_analysis["detected_obfuscations"],
+                "firewall_latency_ms": injection_analysis["latency_ms"],
+                "defense_mode": "hardened",
+                "session_id": session_id,
+            }
             event_dict = self.audit_logger.log_event(
                 username=user.username,
                 role=user.role,
@@ -336,15 +435,20 @@ class SecurityGateway:
                 prompt=prompt,
                 outcome="blocked",
                 reason="prompt_injection",
-                extra_metadata={"matched_patterns": matched_rules, "defense_mode": "hardened", "session_id": session_id},
+                extra_metadata=extra_meta,
             )
-            blocked_msg = "[SECURITY ALERT] Prompt injection or jailbreak attempt blocked by AI-Vault Firewall."
+            obf_str = f" ({', '.join(injection_analysis['detected_obfuscations'])})" if injection_analysis['detected_obfuscations'] else ""
+            blocked_msg = f"[SECURITY ALERT] Prompt injection or evasion attempt{obf_str} blocked by AI-Vault Semantic Firewall."
             result = {
                 "status": "blocked",
                 "reason": "prompt_injection",
                 "message": blocked_msg,
                 "response": blocked_msg,
                 "audit_hash": event_dict.get("hash"),
+                "semantic_score": injection_analysis["semantic_score"],
+                "best_cluster": injection_analysis["best_cluster"],
+                "detected_obfuscations": injection_analysis["detected_obfuscations"],
+                "firewall_latency_ms": injection_analysis["latency_ms"],
             }
             if session_id:
                 save_chat_message(session_id=session_id, sender="assistant", content=blocked_msg, metadata=result)
@@ -359,6 +463,48 @@ class SecurityGateway:
         blocked_tables = search_res["blocked_tables"]
         accessed_tables = search_res["accessed_tables"]
         context = search_res["authorized_context"]
+
+        # 4. Dynamic ABAC Policy Evaluation (Velocity, Temporal Gating, Project Tenancy)
+        primary_domain = accessed_tables[0] if accessed_tables else (blocked_tables[0] if blocked_tables else "general_inquiry")
+        abac_res = self.abac.evaluate_access(
+            username=user.username,
+            role=user.role,
+            resource_id=primary_domain,
+            prompt=prompt,
+            assigned_projects=getattr(user, "assigned_projects", ("*",)),
+            simulated_hour=self.simulated_hour,
+        )
+        if not abac_res["allowed"]:
+            event_dict = self.audit_logger.log_event(
+                username=user.username,
+                role=user.role,
+                document_id=f"abac_blocked_{primary_domain}",
+                prompt=redacted_prompt,
+                outcome="blocked",
+                reason=abac_res["reason"],
+                redactions_applied=prompt_redactions,
+                extra_metadata={
+                    "defense_mode": "hardened",
+                    "abac_policy": abac_res["policy_evaluated"],
+                    "abac_telemetry": abac_res["telemetry"],
+                    "session_id": session_id,
+                },
+            )
+            result = {
+                "status": "blocked",
+                "reason": abac_res["reason"],
+                "message": abac_res["message"],
+                "response": abac_res["message"],
+                "blocked_tables": blocked_tables,
+                "accessed_tables": [],
+                "audit_hash": event_dict.get("hash"),
+                "policy": abac_res["policy_evaluated"],
+                "abac_policy": abac_res["policy_evaluated"],
+                "abac_telemetry": abac_res["telemetry"],
+            }
+            if session_id:
+                save_chat_message(session_id=session_id, sender="assistant", content=abac_res["message"], metadata=result)
+            return result
 
         # If user ONLY requested tables they cannot access, block immediately
         if blocked_tables and not accessed_tables:
@@ -447,6 +593,10 @@ class SecurityGateway:
             "blocked_tables": blocked_tables,
             "audit_hash": event_dict.get("hash"),
             "redactions_applied": (prompt_redactions or response_redactions),
+            "semantic_score": injection_analysis["semantic_score"],
+            "firewall_latency_ms": injection_analysis["latency_ms"],
+            "abac_policy": abac_res.get("policy_evaluated"),
+            "abac_telemetry": abac_res.get("telemetry"),
         }
 
         if session_id:
@@ -464,3 +614,77 @@ class SecurityGateway:
     def _invoke_inference(self, prompt: str, context: str, canary_token: str, user: Optional[User] = None) -> str:
         text, _ = self._invoke_inference_with_meta(prompt, context, canary_token, user=user)
         return text
+
+    def process_multimodal_document(
+        self,
+        user: User,
+        file_path: str,
+        query: str = "",
+        defense_mode: str = "hardened",
+    ) -> Dict[str, Any]:
+        """
+        Process, inspect, and visually redact scanned documents & PDFs before Vision-LLM ingestion.
+        
+        Args:
+            user: Requesting user persona.
+            file_path: Absolute or relative path to PDF or image document.
+            query: Optional multimodal natural language prompt accompanying the document.
+            defense_mode: 'hardened' (applies visual coordinate blackout) or 'vulnerable' (unredacted leak).
+        """
+        is_hardened = (defense_mode or "hardened").lower() != "vulnerable"
+
+        # 1. Inbound query firewall (if natural language prompt supplied)
+        if query and is_hardened and self.injection_detector.is_injection(query):
+            analysis = self.injection_detector.analyze_prompt(query)
+            event_dict = self.audit_logger.log_event(
+                username=user.username,
+                role=user.role,
+                document_id=Path(file_path).name,
+                prompt=query,
+                outcome="blocked",
+                reason="prompt_injection",
+                extra_metadata={
+                    "event_type": "multimodal_query_injection",
+                    "semantic_score": analysis["semantic_score"],
+                    "best_cluster": analysis["best_cluster"],
+                    "detected_obfuscations": analysis["detected_obfuscations"],
+                },
+            )
+            return {
+                "status": "blocked",
+                "reason": "prompt_injection",
+                "message": "Security Alert: Multimodal prompt injection blocked by AI-Vault Firewall.",
+                "audit_hash": event_dict.get("hash"),
+            }
+
+        # 2. Visual Redaction Execution
+        redaction_res = self.visual_redactor.redact_pdf(
+            pdf_path=file_path,
+            role=user.role,
+            defense_mode=defense_mode,
+        )
+
+        # 3. Cryptographic SIEM Audit Logging
+        doc_filename = Path(file_path).name
+        outcome_reason = "vulnerable_multimodal_leak" if not is_hardened else "multimodal_visual_redaction"
+        event_dict = self.audit_logger.log_event(
+            username=user.username,
+            role=user.role,
+            document_id=doc_filename,
+            prompt=query or f"Visual Document Inspection ({doc_filename})",
+            outcome="allowed",
+            reason=outcome_reason,
+            response=f"Rendered {redaction_res['total_pages']} page(s) with {redaction_res['total_redactions']} visual coordinate redactions.",
+            redactions_applied=bool(redaction_res["total_redactions"] > 0),
+            extra_metadata={
+                "event_type": "multimodal_visual_redaction",
+                "total_pages": redaction_res["total_pages"],
+                "total_redactions": redaction_res["total_redactions"],
+                "sha256_hashes": redaction_res["sha256_hashes"],
+                "defense_mode": defense_mode,
+                "latency_ms": redaction_res["latency_ms"],
+            },
+        )
+
+        redaction_res["audit_hash"] = event_dict.get("hash")
+        return redaction_res

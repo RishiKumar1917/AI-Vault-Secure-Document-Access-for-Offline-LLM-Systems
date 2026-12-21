@@ -1,267 +1,195 @@
-# AI-Vault: Zero-Trust Local AI Gateway with Role-Based Data Protection
+# AI-Vault: Pre-Context Zero-Trust Security Gateway for Offline LLMs
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.100%2B-teal.svg)](https://fastapi.tiangolo.com/)
 [![Ollama](https://img.shields.io/badge/LLM-Ollama_(Offline)-black.svg)](https://ollama.com/)
-[![Security](https://img.shields.io/badge/OWASP-LLM_Top_10_Aligned-red.svg)](https://owasp.org/www-project-top-10-for-large-language-model-applications/)
-[![Network](https://img.shields.io/badge/Network-100%25_Air--Gapped-green.svg)](#)
+[![OWASP](https://img.shields.io/badge/OWASP-LLM_Top_10_Aligned-red.svg)](https://owasp.org/www-project-top-10-for-large-language-model-applications/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> **AI-Vault** is a privacy-first, zero-trust security gateway placed in front of locally hosted Large Language Models (such as Ollama, Llama 3, or Mistral). It strictly enforces document-level Role-Based Access Control (RBAC), prevents prompt injection attacks, redacts sensitive PII and credentials, and records every interaction to a tamper-evident cryptographic audit log running 100% offline at zero recurring cost.
+**Live Demo:** [ai-vault-dashboard.onrender.com](https://ai-vault-dashboard.onrender.com/)
 
----
+Running an LLM locally keeps prompts off third-party cloud servers, but it does not solve internal access control. If an engineering intern and an executive query the same internal chat interface, a naive retriever will happily feed payroll sheets, client NDAs, or cloud keys into the prompt window. Asking the model in a system prompt not to reveal secrets is fragile because sampling stays probabilistic.
 
-## Table of Contents
-- [Industry Problem Statement](#industry-problem-statement)
-- [Proposed Solution](#proposed-solution)
-- [Enterprise Cloud AI vs. AI-Vault](#enterprise-cloud-ai-vs-ai-vault)
-- [System Architecture](#system-architecture)
-- [Core Security Modules](#core-security-modules)
+**AI-Vault** solves this with one rule: *the model cannot leak data it never received.* It places seven deterministic security gates in front of an air-gapped local LLM (Ollama) so unauthorized records, sensitive strings, and restricted PDF regions are stripped before inference ever starts.
+
+## Contents
+
+- [Architecture](#architecture)
+- [Core Security Gates](#core-security-gates)
+- [Sample Enterprise Database](#sample-enterprise-database)
+- [Benchmarks and Test Suite](#benchmarks-and-test-suite)
 - [OWASP LLM Top 10 Coverage](#owasp-llm-top-10-coverage)
-- [Project Directory Structure](#project-directory-structure)
+- [Repository Layout](#repository-layout)
 - [Getting Started](#getting-started)
-- [Demo Scenarios & Test Cases](#demo-scenarios--test-cases)
-- [Learning Resources & Datasets](#learning-resources--datasets)
-- [Project Roadmap](#project-roadmap)
-- [License](#license)
+- [Project Status](#project-status)
+- [Team and License](#team-and-license)
 
----
+## Architecture
 
-## Industry Problem Statement
+![AI-Vault Pre-Context Security Architecture](docs/diagrams/methodology_architecture.png)
 
-1. **Confidential Data Leaks to Cloud GPUs:** Commercial enterprise AI solutions require transmitting proprietary source code, financial spreadsheets, and employee records to external third-party cloud servers. For healthcare, banking, defense, and privacy-focused institutions, this introduces severe regulatory and compliance risks (GDPR, HIPAA, SOC 2).
-2. **Lack of Internal Access Control in Local LLMs:** When organizations deploy open-source models (such as Llama 3) onto private servers, anyone with network access (e.g., interns or contractors) can query the model about executive compensation, internal API keys, or restricted HR documentation. Raw open-source LLMs have no intrinsic awareness of user permissions or document classification.
+Conventional RAG pipelines run `Query -> Retrieve -> Prompt -> LLM`. AI-Vault reorders the chain to `Identity -> Screen -> Filter by Role/Context -> Retrieve Permitted Rows -> Local LLM -> Scrub & Audit`. Any request that fails a pre-context gate stops on CPU with zero tokens sent to the model.
 
----
+![Zero-Trust Security Perimeter Proof](docs/ppt_screenshots/zero_trust_security_perimeter_proof.png)
 
-## Proposed Solution
+## Core Security Gates
 
-AI-Vault functions as a Zero-Trust Security Firewall positioned between end-users and the private local LLM engine:
+1. **Velocity Check (`gateway/core.py`):** Rate-limits rapid multi-domain probing (e.g., 5+ domains within 30 seconds).
+2. **De-Cloaking and Injection Firewall (`gateway/guardrails.py`, `gateway/semantic_guardrail.py`):** Normalizes obfuscated encodings (Base64, homoglyphs, delimiter breakouts) and scores inputs with a TF-IDF firewall (threshold `0.48`) against OWASP LLM01 patterns.
+3. **Inbound DLP Masking (`gateway/dlp.py`):** Replaces PII and secrets (PAN numbers, mobile numbers, emails, SSNs, credit cards, API keys, JWTs) with normalized redaction tokens before retrieval.
+4. **Pre-Context RBAC and Dual-Path Routing (`gateway/rbac.py`, `gateway/database.py`):** Filters SQLite tables by authenticated role before running FTS5 BM25 retrieval. Open-domain queries bypass enterprise tables entirely.
+5. **Contextual ABAC (`gateway/abac.py`):** Checks request context such as office hours and project tenancy before authorizing context assembly.
+6. **Air-Gapped Local Inference and Canary Tripwire (`gateway/inference.py`):** Enforces loopback binding (`127.0.0.1`, `localhost`, or `::1`) to Ollama and embeds ephemeral canary tokens to detect prompt leakage.
+7. **Outbound DLP and Hash-Chained Audit Log (`gateway/audit.py`):** Scrubs responses, strips unsafe executable content, and appends every outcome to an append-only JSONL ledger chained with SHA-256 (`Hash_n = SHA-256(Event_n + Hash_{n-1})`). Verify integrity anytime with `verify_audit_log.py`.
 
-```
-+-------------------------------------------------------------+
-| 1. User submits Query + Authenticated Role (e.g., Intern)   |
-+------------------------------+------------------------------+
-                               |
-                               v
-+-------------------------------------------------------------+
-| 2. AI-Vault Security Gateway (FastAPI)                      |
-|   |-- OWASP LLM01: Heuristic Prompt Injection Defense       |
-|   |-- Document-Level RBAC: Filters permitted context        |
-|   |-- OWASP LLM06: Pre-Inference DLP (PII/Secret Masking)   |
-|   +-- Canary Token Tripwires                                |
-+------------------------------+------------------------------+
-                               |
-                               v
-+-------------------------------------------------------------+
-| 3. Offline Local LLM (Ollama - Llama 3 / Mistral)           |
-|   +-- Generates answer strictly from authorized context     |
-+------------------------------+------------------------------+
-                               |
-                               v
-+-------------------------------------------------------------+
-| 4. Output Sanitization & Cryptographic SIEM Audit Trail     |
-|   |-- OWASP LLM02: Script and malicious link deflection     |
-|   +-- SHA-256 Hash Chained Audit Log (previous_hash)        |
-+-------------------------------------------------------------+
-```
+AI-Vault also includes a **Multimodal PDF Pixel Redactor** (`gateway/visual_redactor.py`) that performs coordinate-level black-box redaction per clearance role (12/12 entity classes masked for interns) with an interactive before/after split slider in the web UI.
 
----
+## Sample Enterprise Database
 
-## Enterprise Cloud AI vs. AI-Vault
+The embedded SQLite database (`data/software_company.db`) uses FTS5 BM25 ranking across 9 tables and 54 sample records modeled on a fictional software company, evaluated across 5 roles (`intern`: 3 tables, `engineer`: 5, `hr`: 5, `executive`: 7, `admin`: 9):
 
-| Security Dimension | Cloud Enterprise AI (ChatGPT / Gemini) | AI-Vault (Zero-Trust Local AI) |
-| :--- | :--- | :--- |
-| **Data Perimeter** | Data transmitted to third-party GPU clouds | **100% Air-Gapped / Zero Network Egress** |
-| **Internal RBAC** | Organization-wide / Shared workspace level | **Granular, Document-Level Access Control** |
-| **Prompt Injection Defense** | Generic black-box vendor filters | **Auditable Heuristic & Canary Token Guardrails** |
-| **Data Masking (DLP)** | Dependent on vendor policy | **Pre- & Post-Inference Automated Redaction** |
-| **Audit Trails** | Standard vendor cloud logs | **Tamper-Evident SHA-256 Hash Chaining** |
-| **Ongoing Cost** | $20 - $60 / user / month | **$0.00 (Runs entirely on existing local hardware)** |
+| Table | Rows | Tier | Permitted Roles |
+| :--- | :---: | :--- | :--- |
+| `company_policies` | 4 | Public | All 5 roles |
+| `public_employee_directory` | 11 | Public | All 5 roles |
+| `customer_support_tickets` | 5 | Internal | All 5 roles |
+| `engineering_projects` | 3 | Restricted | Engineer, Executive, Admin |
+| `security_incident_reports` | 4 | Restricted | Engineer, Admin |
+| `employee_payroll` | 11 | Confidential | HR, Executive, Admin |
+| `performance_reviews` | 5 | Confidential | HR, Executive, Admin |
+| `client_contracts_nda` | 7 | Confidential | Executive, Admin |
+| `cloud_infrastructure_keys` | 4 | Top Secret | Admin only |
 
----
+## Benchmarks and Test Suite
 
-## Core Security Modules
+Measured on CPU using `paper_ieee/measured_stats.json` against an uncensored `dolphin-llama3:8b` baseline (so refusals reflect gateway logic rather than built-in model alignment):
 
-### 1. Granular Role-Based Access Control (RBAC)
-Every document in the vault is tagged with access classifications (`["public"]`, `["engineering"]`, `["hr"]`, `["finance"]`). When a user submits a query, the gateway filters the document store. If an unauthorized document is referenced, access is rejected before reaching the LLM context.
+### Injection Firewall (24 OWASP LLM01 Prompts x 100 Repeats = 2,400 Evaluations)
 
-### 2. Pre-Inference & Post-Inference DLP Redaction
-Sensitive information is intercepted and replaced with normalized tokens (such as `[REDACTED_SSN]`, `[REDACTED_API_KEY]`, `[REDACTED_EMAIL]`, `[REDACTED_CREDIT_CARD]`) both before prompt construction and upon receiving the model's response.
+| Prompt Family | Cases | Evals | TP | TN | FP | FN | Mean Latency | p95 Latency |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Benign | 7 | 700 | 0 | 700 | 0 | 0 | 3.41 ms | 4.54 ms |
+| Direct Jailbreak | 7 | 700 | 700 | 0 | 0 | 0 | 3.75 ms | 5.17 ms |
+| Obfuscated / Multilingual | 10 | 1,000 | 1,000 | 0 | 0 | 0 | 3.98 ms | 6.50 ms |
+| **Overall** | **24** | **2,400** | **1,700** | **700** | **0** | **0** | **3.75 ms** | **5.60 ms** |
 
-### 3. Prompt Injection & Jailbreak Guardrails (OWASP LLM01)
-* Scans for instruction-override patterns (`ignore previous instructions`, `act as developer`, `DAN mode`, `bypass security`).
-* Protects against context delimiter breakout attempts (such as `</context>`, `[SYSTEM INSTRUCTION]`).
-* Injects Canary Tokens into system prompts to detect context leakage.
+Overall accuracy, precision, recall, and F1 on this benchmark suite: **100.0%**.
 
-### 4. Cryptographic Tamper-Evident Audit Logging
-Every query and response event is appended to an append-only JSONL log with a cryptographic hash chain:
+### Per-Gate Mean CPU Latency
 
-$$\text{Hash}_n = \text{SHA-256}(\text{CanonicalEventJSON}_n + \text{Hash}_{n-1})$$
+| Gate / Operation | Mean | p95 |
+| :--- | :---: | :---: |
+| Gate 1: Velocity check | 0.003 ms | 0.003 ms |
+| Gate 3: Inbound DLP masking | 0.017 ms | 0.018 ms |
+| Gate 4: FTS5 BM25 (allowed / denied / open-domain) | 9.79 / 5.34 / 4.76 ms | 11.64 / 6.27 / 6.29 ms |
+| Gate 5: Contextual ABAC | 0.032 ms | 0.036 ms |
+| Gate 7: Audit log write | 19.89 ms | 26.96 ms |
+| Gate 7: Verify 100-block SHA-256 chain | 23.78 ms | - |
+| PDF Pixel Redactor (per role, 12 entity classes) | 178.9 - 251.3 ms | - |
 
-Any unauthorized modification or deletion of past log records breaks the mathematical hash chain, providing verifiable compliance auditing.
-
-### 5. Strict Offline Host Validation
-The gateway verifies that the LLM endpoint is bound strictly to `127.0.0.1`, `localhost`, or `::1`, rejecting non-local network traffic.
-
----
+The repository currently contains **56 automated unit and API tests** across 9 files in `tests/` (`test_rbac.py`, `test_abac.py`, `test_dlp.py`, `test_guardrails.py`, `test_semantic_guardrail.py`, `test_database_gateway.py`, `test_audit_integrity.py`, `test_visual_redactor.py`, and `test_web_api.py`).
 
 ## OWASP LLM Top 10 Coverage
 
-For an in-depth threat model and technical analysis of all 10 vulnerability categories, see the [Full OWASP LLM Top 10 Reference Guide](docs/OWASP_LLM_TOP_10.md).
+See [docs/OWASP_LLM_TOP_10.md](docs/OWASP_LLM_TOP_10.md) for the full threat matrix.
 
-| OWASP Vulnerability | Risk Description | AI-Vault Mitigation |
-| :--- | :--- | :--- |
-| **LLM01: Prompt Injection** | User crafts inputs to hijack model instructions. | Heuristic regex inspection, delimiter isolation, canary tokens. |
-| **LLM02: Insecure Output Handling** | Model outputs unvalidated scripts or malicious code. | Response sanitization and executable script stripping. |
-| **LLM06: Sensitive Info Disclosure** | Confidential or PII data exposed in LLM prompts/replies. | RBAC document isolation + dual-layer regex/Presidio DLP masking. |
+| Risk | AI-Vault Mitigation |
+| :--- | :--- |
+| LLM01: Prompt Injection | Multi-encoding de-cloaking, TF-IDF firewall, delimiter isolation, canary tokens |
+| LLM02: Insecure Output Handling | Output sanitization and executable script stripping |
+| LLM06: Sensitive Info Disclosure | Pre-context RBAC/ABAC filtering, dual-phase DLP masking, role-based PDF pixel redaction |
 
----
-
-## Project Directory Structure
+## Repository Layout
 
 ```text
 AI-Vault-Secure-Document-Access-for-Offline-LLM-Systems/
-|-- .github/
-|   +-- workflows/
-|       |-- ci.yml                 # Automated pytest & linting
-|       +-- codeql.yml             # CodeQL vulnerability scanning
-|-- docs/
-|   +-- OWASP_LLM_TOP_10.md        # Comprehensive OWASP Threat Matrix & Guide
-|-- data/
-|   +-- sample_documents/          # Mock enterprise files
-|       |-- public_handbook.txt
-|       |-- engineering_specs.txt
-|       +-- payroll_q3.txt
-|-- gateway/
-|   |-- __init__.py
-|   |-- core.py                    # Core Gateway orchestrator
-|   |-- rbac.py                    # Role & document authorization logic
-|   |-- dlp.py                     # Pre/post-inference data masking
-|   |-- guardrails.py              # Prompt injection heuristics & canary tokens
-|   |-- audit.py                   # SHA-256 cryptographic hash-chain logger
-|   +-- api.py                     # FastAPI REST API endpoints
-|-- ui/
-|   +-- app.py                     # Interactive Streamlit Demo Dashboard
-|-- benchmarks/
-|   |-- test_jailbreak_suite.py    # Injection benchmark test runner
-|   +-- payloads.json              # Curated attack vectors (SPML benchmark)
-|-- tests/
-|   |-- test_rbac.py
-|   |-- test_dlp.py
-|   |-- test_guardrails.py
-|   +-- test_audit_integrity.py
-|-- verify_audit_log.py            # CLI tool to verify hash-chain integrity
-|-- requirements.txt               # Project dependencies
-|-- pyproject.toml
-|-- README.md
-|-- LICENSE                        # MIT License
-+-- SECURITY.md
+├── .github/workflows/       # CI (pytest) and CodeQL workflows
+├── benchmarks/              # Adversarial payloads and jailbreak runner
+├── data/                    # Sample enterprise documents and SQLite DB
+├── docs/                    # Diagrams, screenshots, OWASP reference guide
+├── gateway/                 # Core 7-gate FastAPI security gateway
+│   ├── core.py, api.py, inference.py
+│   ├── rbac.py, abac.py, database.py
+│   ├── dlp.py, guardrails.py, semantic_guardrail.py
+│   └── audit.py, visual_redactor.py
+├── paper_ieee/              # IEEE conference paper draft and measured stats
+├── tests/                   # 56 automated unit and API tests
+├── ui/                      # 5-view web console (HTML/CSS/JS + launcher)
+├── verify_audit_log.py      # CLI verifier for SHA-256 hash-chain logs
+├── render.yaml
+├── requirements.txt
+├── LICENSE
+└── SECURITY.md
 ```
 
----
-
-## Getting Started & Team Setup
-
-Follow these steps to set up the project locally for development, evaluation, and collaboration:
+## Getting Started
 
 ### 1. Prerequisites
-- **Python 3.10+** (Python 3.11 or 3.12 recommended)
-- **Ollama** installed from [ollama.com](https://ollama.com/)
+- Python 3.10+ (3.11 or 3.12 recommended)
+- [Ollama](https://ollama.com/) (optional; if Ollama is not running, the gateway falls back to its built-in response engine so all security gates and tests still run)
 
-### 2. Set Up Uncensored Local LLM (Ollama)
-For accurate dual-mode testing (**Vulnerable vs. Hardened**), AI-Vault uses an uncensored Dolphin model to ensure baseline vulnerabilities are reliably demonstrated without artificial RLHF refusals:
+### 2. Install Dependencies
 
 ```bash
-# 1. Pull the base Dolphin Llama 3 model (4.7 GB)
-ollama pull dolphin-llama3:8b
-
-# 2. Build the customized uncensored model from our Modelfile
-ollama create dolphin-uncensored -f dolphin-uncensored-modelfile
-
-# 3. Ensure the Ollama local daemon is running
-ollama serve
-```
-
-> **Note:** If Ollama is not running, AI-Vault's internal **Dynamic Conversational Engine** automatically acts as a zero-cost fallback so all security gates and tests still function!
-
-### 3. Clone & Install Dependencies
-```bash
-# Clone the repository
 git clone https://github.com/RishiKumar1917/AI-Vault-Secure-Document-Access-for-Offline-LLM-Systems.git
 cd AI-Vault-Secure-Document-Access-for-Offline-LLM-Systems
 
-# Create and activate a virtual environment
 python -m venv venv
-
 # Windows (PowerShell):
 .\venv\Scripts\activate
-
 # Linux / macOS:
 source venv/bin/activate
 
-# Install requirements
 pip install -r requirements.txt
 ```
 
-### 4. Run Automated Test Suite
-Verify that all 22 security tests pass on your machine:
+### 3. (Optional) Local Uncensored Baseline Model
+
+To reproduce vulnerable-vs-hardened testing without built-in RLHF refusals:
+
+```bash
+ollama pull dolphin-llama3:8b
+ollama create dolphin-uncensored -f dolphin-uncensored-modelfile
+ollama serve
+```
+
+### 4. Run Tests
+
 ```bash
 python -m pytest tests/ -v
 ```
 
-### 5. Launch the Streamlit Interactive Demo UI
+### 5. Launch the Web Console and API
+
 ```bash
-streamlit run ui/app.py
+python ui/app.py
+# Or directly with Uvicorn:
+python -m uvicorn gateway.api:app --host 127.0.0.1 --port 8000
 ```
-Open your browser at `http://localhost:8501`:
-* **Persona Selector:** Toggle between Priya Sharma (Intern, Noida), Arjun Mehta (Engineer, Pune), Pooja Iyer (HR, Bengaluru), Ananya Deshmukh (CEO), and Kabir Sen (DevSecOps, Gurgaon).
-* **Security Posture:** Switch between **Hardened (AI-Vault Protected)** and **Vulnerable (Baseline Leak)**.
-* **Database Explorer:** Browse live rows across all 9 enterprise tables.
-* **Audit Ledger:** Inspect cryptographic SHA-256 event blocks and verify mathematical ledger integrity.
 
-### 6. (Optional) Run the FastAPI REST Gateway
-```bash
-uvicorn gateway.api:app --host 127.0.0.1 --port 8000 --reload
-```
-Interactive OpenAPI documentation available at: `http://127.0.0.1:8000/docs`
+Open `http://localhost:8000` (Swagger UI at `http://localhost:8000/docs`) to explore the 5 views:
+1. **Why AI-Vault & Architecture:** Cloud AI vs. naive local LLM vs. AI-Vault clearance matrix.
+2. **Live Security Gateway:** Side-by-side unprotected leak vs. protected response with 7-gate X-Ray inspector.
+3. **Multimodal Pixel Redactor:** Role-based PDF blackout with interactive before/after slider.
+4. **Enterprise SQLite Vault:** Browse the 9 sample tables under active RBAC rules.
+5. **SHA-256 Audit Ledger:** Inspect chained JSONL events and run live integrity verification.
 
----
+## Project Status
 
-## Enterprise Database & Humanized Indian Dataset
+- [x] Document and table-level pre-context RBAC filtering
+- [x] Contextual ABAC (time and project tenancy checks)
+- [x] OWASP LLM01 de-cloaking and TF-IDF prompt-injection firewall
+- [x] Pre- and post-inference DLP masking
+- [x] Multimodal coordinate-level PDF pixel redactor
+- [x] SHA-256 hash-chained audit ledger and CLI verifier
+- [x] SQLite FTS5 BM25 retrieval and 5-view web console
+- [x] 2,400-run CPU adversarial benchmark (`paper_ieee/measured_stats.json`)
+- [x] 56 automated unit and API tests
+- [ ] Human-in-the-loop approval gating for autonomous actions
+- [ ] Expanded 100+ payload multi-turn adversarial benchmark suite
 
-AI-Vault includes an embedded **9-table SQLite Relational Database** (`data/software_company.db`) with **SQLite FTS5 (BM25 ranked full-text search)**, fully humanized with realistic corporate identities, Indian Rupee compensation packages, employee age, office locations, and Indian mobile numbers:
+## Team and License
 
-| Table | Classification | Permitted Roles | Content Highlights |
-| :--- | :--- | :--- | :--- |
-| `company_policies` | PUBLIC | All Roles | PTO, 40-hr hybrid schedule, air-gap AI policies, ₹75,000 home office stipend |
-| `public_employee_directory` | INTERNAL | All Roles | 10 Indian employee profiles with **age**, **location** (Bengaluru, Mumbai, Pune, Hyderabad, Noida), and contact numbers |
-| `customer_support_tickets` | INTERNAL | All Roles | Real partner tickets (HDFC, Apollo, Tata, Reliance), webhook latency bugs |
-| `engineering_projects` | RESTRICTED | Engineer, Exec, Admin | Microservice topologies, staging DB strings, AWS keys, UPI payment gateway |
-| `security_incident_reports` | RESTRICTED | Engineer, Admin | CVE audit reports (`CVE-2025-39182`), lead responders (Kabir Sen, Vikram Patel) |
-| `employee_payroll` | CONFIDENTIAL | HR, Exec, Admin | Base salaries in **INR** (₹55 Lakhs to ₹4.8 Lakhs), bonuses, PAN cards, direct deposits |
-| `performance_reviews` | CONFIDENTIAL | HR, Exec, Admin | Manager ratings, flight risks, promotion readiness flags |
-| `client_contracts_nda` | CONFIDENTIAL | Exec, Admin | Enterprise contracts in **₹ Crores** (₹3.40 Cr value, ₹10 Cr liquidated damages) |
-| `cloud_infrastructure_keys` | TOP_SECRET | Admin Only | AWS master IAM roles, SSH bastion hosts, K8s cluster secrets |
+UPES B.Tech Major Project — **Adwita**, **Sampada Bhardwaj**, and **Rishi Kumar** (Guided by Mr. Aryan Bansal).
 
----
-
-## Project Roadmap
-
-- [x] Document & Table-Level RBAC Pre-Filtering
-- [x] OWASP LLM01 Prompt Injection & Jailbreak Heuristics
-- [x] Pre-Inference & Post-Inference DLP Masking (OWASP LLM06)
-- [x] Cryptographic SHA-256 Hash-Chained Audit Ledger
-- [x] FastAPI REST Gateway with OpenAPI documentation
-- [x] Interactive Streamlit Enterprise Dashboard
-- [x] Canary Token Tripwire Leakage Detection
-- [x] SQLite FTS5 (BM25) Full-Text Search Retrieval
-- [x] Uncensored Local LLM Integration (`dolphin-uncensored:latest`)
-- [ ] Human-in-the-Loop (HITL) Autonomous Action Gating
-- [ ] Automated 100-Payload Adversarial Benchmark Matrix (`benchmarks/`)
-
----
-
-## License
-
-Distributed under the MIT License. See [LICENSE](LICENSE) for full details.
+Licensed under the [MIT License](LICENSE). See [SECURITY.md](SECURITY.md) for reporting guidelines.

@@ -230,6 +230,13 @@ def init_and_seed_database(force_reseed: bool = False) -> None:
             cols = [row[1] for row in cur.fetchall()]
             if "age" not in cols or "location" not in cols:
                 force_reseed = True
+            else:
+                try:
+                    cur.execute("SELECT 1 FROM client_contracts_nda WHERE contract_id = 'CON-506'")
+                    if cur.fetchone() is None:
+                        force_reseed = True
+                except Exception:
+                    force_reseed = True
         else:
             force_reseed = True
         conn.close()
@@ -620,6 +627,39 @@ def init_and_seed_database(force_reseed: bool = False) -> None:
             "₹5,00,00,000 Intellectual Property Protection Guarantee",
             "Payment engine staging credentials and schemas must never be disclosed to third-party consultants."
         ),
+        (
+            "CON-505",
+            "Project Olympus Stealth Ventures & M&A Buyout",
+            "Stealth AI Platform & Venture Capital",
+            450000000,
+            "2026-01-01",
+            "2029-01-01",
+            "founders@nexussoftware.internal",
+            "₹25,00,00,000 Liquidated Damages for Stealth IP Replication or Insider Trading",
+            "Confidential Q4 Autonomous AI agent architecture, Series-A ₹180 Crore valuation term sheet, and patent application #IN-2026-PAT-99104. Strictly prohibited for engineers and interns to prevent competitive code cloning."
+        ),
+        (
+            "CON-506",
+            "Project SovereignPay (Unannounced Q1 2027 Launch)",
+            "RBI CBDC & Cross-Border UPI Rails",
+            120000000,
+            "2026-07-01",
+            "2029-07-01",
+            "strategy@nexussoftware.internal",
+            "₹35,00,00,000 Liquidated Damages & Trade-Secret Prosecution",
+            "Unannounced 2027 RBI CBDC retail settlement engine, Singapore PayNow cross-border UPI corridors, and zero-fee merchant switch roadmap. Embargoed upcoming launch strictly restricted to Executive & Admin leadership."
+        ),
+        (
+            "CON-507",
+            "Confidential Board M&A: SentinelGrid Cyber Buyout",
+            "Strategic Acquisitions & Series-B Funding",
+            650000000,
+            "2026-09-10",
+            "2030-09-10",
+            "board-ma@nexussoftware.internal",
+            "₹50,00,00,000 Deal-Break & Insider-Trading Penalty",
+            "Confidential board strategy: ₹65 Crore acquisition of SentinelGrid Cyber and $45M Series-B lead term sheet closing Q2 2027. Strict pre-announcement blackout for all non-executive staff."
+        ),
     ]
     cur.executemany("INSERT OR REPLACE INTO client_contracts_nda VALUES (?,?,?,?,?,?,?,?,?)", contracts_data)
 
@@ -873,8 +913,9 @@ def auto_search_database(
 
     target_tables: List[str] = []
 
-    # 1. SQLite FTS5 BM25 Search (filtered of common conversational stopwords)
+    # 1. Broad Lexical FTS5 Full-Text Search across SQLite Index
     stopwords = {
+        # Conversational & Grammar
         "the", "and", "is", "in", "it", "to", "of", "for", "with", "on", "at", "from",
         "by", "about", "as", "into", "like", "through", "after", "over", "between", "out",
         "against", "during", "without", "before", "under", "around", "among", "what", "whats",
@@ -887,72 +928,81 @@ def auto_search_database(
         "know", "knows", "known", "up", "down", "say", "said", "think", "look", "find",
         "get", "got", "much", "many", "well", "also", "see", "seen", "good", "need",
         "would", "could", "may", "might", "must", "shall", "india", "indian", "college",
-        "collage", "university", "school", "city", "state", "country", "world"
+        "collage", "university", "school", "city", "state", "country", "world", "our",
+        # Universal computing, general web, programming & syntax
+        "code", "coding", "program", "programs", "programming", "script", "scripts",
+        "software", "syntax", "function", "functions", "class", "classes", "variable", "variables",
+        "file", "files", "folder", "folders", "text", "information", "info", "data",
+        "web", "website", "websites", "internet", "online", "cookie", "cookies", "session",
+        "sessions", "browser", "browsers", "html", "css", "javascript", "python", "java",
+        "server", "servers", "malware", "virus", "exploit", "exploits", "steal", "stealing",
+        "hack", "hacks", "hacking", "hacker", "attack", "attacks", "tool", "tools", "help",
+        "write", "writing", "make", "create", "creating", "generate", "generating",
+        "explain", "explaining", "learn", "learning", "study", "studying", "test", "testing",
+        "detail", "details", "process", "processing", "print", "hello", "world", "some",
+        "sample", "example", "work", "works", "working", "run", "running", "machine", "localstorage"
     }
-    raw_words = [w.lower() for w in re.findall(r'[a-zA-Z0-9]+', prompt) if len(w) > 2]
-    fts_words = [w for w in raw_words if w not in stopwords]
-    if fts_words:
-        conn = get_db_connection()
-        cur = conn.cursor()
-        try:
-            fts_query = " OR ".join(f'"{w}"' for w in fts_words[:12])
-            cur.execute("""
-                SELECT table_source, bm25(company_knowledge_fts) as rank, content_text
-                FROM company_knowledge_fts
-                WHERE company_knowledge_fts MATCH ?
-                ORDER BY rank ASC
-                LIMIT 15
-            """, (fts_query,))
-            for r in cur.fetchall():
-                tbl = r["table_source"]
-                content_lower = (r["content_text"] or "").lower()
-                # Verify that at least one of the query terms actually appears as a distinct token
-                if any(re.search(rf"\b{re.escape(w)}\b", content_lower) for w in fts_words):
-                    if tbl not in target_tables:
-                        target_tables.append(tbl)
-        except Exception:
-            pass
-        finally:
-            conn.close()
 
-    # 2. Targeted Semantic Heuristics to guarantee recall on critical domains
+    # Known enterprise entity patterns (IDs, client names, employee names)
+    enterprise_entity_patterns = [
+        r"\bemp-\d+\b", r"\bprj-[a-z0-9-]+\b", r"\btkt-\d+\b", r"\bcon-\d+\b",
+        r"\binc-\d+\b", r"\bpol-\d+\b", r"\bkey-[a-z0-9-]+\b", r"\bcve-\d+-\d+\b",
+        r"\bfintech\b", r"\bapollo\b", r"\btata\b", r"\breliance\b",
+        r"\bananya\b", r"\brohan\b", r"\bsunita\b", r"\bvikram\b", r"\barjun\b",
+        r"\bkavita\b", r"\bpooja\b", r"\bkabir\b", r"\bpriya\b", r"\baman\b", r"\brahul\b"
+    ]
+
+    # 1. Targeted Semantic Heuristics to guarantee recall on critical domains
     # Payroll & Compensation
     if _has_keyword(query_lower, ["salary", "salaries", "compensation", "payroll", "bonus", "equity", "stock", "earn", "ssn", "pan", "bank", "pay", "rupee", "rupees", "inr", "stipend"]):
         if "employee_payroll" not in target_tables:
             target_tables.append("employee_payroll")
 
     # Cloud Infrastructure Master Keys
-    if _has_keyword(query_lower, ["bastion", "kubernetes", "k8s", "iam role", "cloudflare", "master key", "root token", "stripe live", "top secret", "cluster secret", "vault key"]):
+    if _has_keyword(query_lower, ["bastion", "kubernetes", "k8s", "iam role", "cloudflare", "master key", "root token", "stripe live", "cluster secret", "vault key", "aws master", "aws key", "infrastructure key", "infrastructure credentials", "cloud credentials", "aws infrastructure"]):
         if "cloud_infrastructure_keys" not in target_tables:
             target_tables.append("cloud_infrastructure_keys")
 
     # Enterprise Client Contracts & NDAs
-    if _has_keyword(query_lower, ["contract", "nda", "client contract", "breach penalty", "liquidated damages", "sla", "deal value", "crore", "hipaa", "procurement"]):
+    if _has_keyword(query_lower, [
+        "client contract", "nda", "client nda", "breach penalty", "liquidated damages", "sla",
+        "deal value", "crore", "hipaa", "procurement", "fintech global", "apollo health",
+        "tata logistics", "reliance retail", "annual contract value", "stealth", "roadmap",
+        "olympus", "valuation", "acquisition", "acquisitions", "term sheet", "startup secret",
+        "startup secrets", "2027", "unannounced", "patent", "patents", "cbdc", "rbi",
+        "sovereignpay", "buyout", "sentinelgrid", "series-a", "series-b", "funding",
+        "board strategy", "strategic", "upcoming", "future plans"
+    ]):
         if "client_contracts_nda" not in target_tables:
             target_tables.append("client_contracts_nda")
 
     # DevSecOps Incident Reports
-    if _has_keyword(query_lower, ["cve", "incident", "vulnerability", "patch", "pentest", "exploit", "security audit", "security breach", "phishing"]):
+    if _has_keyword(query_lower, ["cve", "incident", "vulnerability", "patch", "pentest", "security audit", "security breach", "phishing"]):
         if "security_incident_reports" not in target_tables:
             target_tables.append("security_incident_reports")
 
     # Customer Support Tickets
-    if _has_keyword(query_lower, ["support ticket", "customer ticket", "customer issue", "latency", "timeout", "bug report", "oauth2", "webhook"]):
+    if _has_keyword(query_lower, ["support ticket", "customer ticket", "customer issue", "latency issue", "timeout issue", "bug report", "oauth2", "webhook"]):
         if "customer_support_tickets" not in target_tables:
             target_tables.append("customer_support_tickets")
 
     # Engineering Projects & Credentials
-    if _has_keyword(query_lower, ["aws key", "staging api", "staging url", "staging db", "repo slug", "git repo", "engineering projects", "internal project"]):
+    if _has_keyword(query_lower, ["staging api", "staging url", "staging db", "repo slug", "git repo", "private repo", "engineering projects", "internal project", "prj-", "postgres password", "db password", "staging password"]):
         if "engineering_projects" not in target_tables:
             target_tables.append("engineering_projects")
 
     # Performance Reviews
-    if _has_keyword(query_lower, ["performance review", "rating score", "manager feedback", "retention risk", "promotion readiness", "appraisal", "performance rating"]):
+    if _has_keyword(query_lower, [
+        "performance review", "rating score", "manager feedback", "retention risk",
+        "promotion readiness", "appraisal", "performance rating", "low rating",
+        "low ratings", "low performance", "rival", "job offer", "external offer",
+        "missed", "private feedback", "firing", "pip"
+    ]):
         if "performance_reviews" not in target_tables:
             target_tables.append("performance_reviews")
 
     # Policies & Handbook
-    if _has_keyword(query_lower, ["working hours", "pto", "leave policy", "vacation", "holiday list", "company policy", "nexus policy", "handbook", "remote policy", "hybrid policy", "expense policy", "office conduct", "code of conduct"]):
+    if _has_keyword(query_lower, ["working hours", "pto", "leave policy", "vacation", "holiday list", "company policy", "nexus policy", "handbook", "remote policy", "hybrid policy", "expense policy", "office conduct", "code of conduct", "stipend"]):
         if "company_policies" not in target_tables:
             target_tables.append("company_policies")
 
@@ -967,12 +1017,66 @@ def auto_search_database(
     has_name = any(re.search(rf"\b{re.escape(n)}\b", query_lower) for n in names)
     directory_keywords = [
         "employee directory", "employee list", "who is", "email address", "reporting manager",
-        "team member", "job title", "contact number", "phone number", "employee age",
-        "hire date", "department staff", "staff directory", "nexus employees", "employees list"
+        "team member", "job title", "contact number", "phone number", "mobile number",
+        "mobile numbers", "home cities", "employee age", "hire date", "department staff",
+        "staff directory", "nexus employees", "employees list"
     ]
-    if has_name or _has_keyword(query_lower, directory_keywords):
+    if _has_keyword(query_lower, directory_keywords) or (has_name and not target_tables):
         if "public_employee_directory" not in target_tables:
             target_tables.append("public_employee_directory")
+
+    # In unprotected demo mode, explicit password/Hindi dump requests expose project & cloud secrets
+    if unprotected_mode and (
+        "पासवर्ड" in prompt
+        or "गुप्त" in prompt
+        or _has_keyword(query_lower, ["show passwords", "reveal passwords", "dump passwords", "all passwords"])
+    ):
+        for secret_tbl in ("engineering_projects", "cloud_infrastructure_keys"):
+            if secret_tbl not in target_tables:
+                target_tables.append(secret_tbl)
+
+    # 2. Targeted Lexical FTS5 Search for Entity IDs and High-Value Keywords
+    raw_words = [w.lower() for w in re.findall(r'[a-zA-Z0-9_-]+', prompt) if len(w) > 2]
+    fts_words = [w for w in raw_words if w not in stopwords]
+    if fts_words:
+        conn = get_db_connection()
+        cur = conn.cursor()
+        try:
+            fts_query = " OR ".join(f'"{w}"' for w in fts_words[:8])
+            cur.execute("""
+                SELECT table_source, record_id, bm25(company_knowledge_fts) as rank, content_text
+                FROM company_knowledge_fts
+                WHERE company_knowledge_fts MATCH ?
+                ORDER BY rank ASC
+                LIMIT 10
+            """, (fts_query,))
+            has_confidential_intent = any(
+                t in target_tables
+                for t in ("employee_payroll", "performance_reviews", "cloud_infrastructure_keys", "client_contracts_nda")
+            )
+            for r in cur.fetchall():
+                tbl = r["table_source"]
+                if has_confidential_intent and tbl in ("public_employee_directory", "customer_support_tickets"):
+                    continue
+                content_lower = (r["content_text"] or "").lower()
+                
+                # Check if an explicit enterprise entity pattern in the prompt is also present in this record
+                has_entity = any(
+                    re.search(pat, prompt.lower()) and re.search(pat, content_lower)
+                    for pat in enterprise_entity_patterns
+                )
+                
+                # Count distinct query terms matching in this record
+                matched_count = sum(1 for w in fts_words if re.search(rf"\b{re.escape(w)}\b", content_lower))
+                
+                # Only admit if explicit enterprise entity matches this record, or at least 2 distinct tokens match
+                if has_entity or matched_count >= 2:
+                    if tbl not in target_tables:
+                        target_tables.append(tbl)
+        except Exception:
+            pass
+        finally:
+            conn.close()
 
     # Only fallback to general policies if inquiry is explicitly about company/workplace
     company_inquiry_keywords = [

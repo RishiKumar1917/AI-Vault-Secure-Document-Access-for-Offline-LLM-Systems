@@ -3,11 +3,21 @@
 import re
 import secrets
 import string
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from gateway.semantic_guardrail import SemanticEmbeddingFirewall
 
 
 class PromptInjectionDetector:
-    """Detects prompt injection and jailbreak attacks (OWASP LLM01)."""
+    """
+    Hybrid Prompt Injection & Jailbreak Defense Engine (OWASP LLM01).
+    
+    Combines:
+    1. Heuristic regex pattern matching for deterministic jailbreak signatures.
+    2. Multi-layer de-cloaking for Base64, Hex, Rot13, and Leetspeak.
+    3. Multi-language translation intent mapping (Tamil, Hindi, French, Spanish, German).
+    4. Sub-8ms dense semantic embedding cosine similarity scoring against OWASP LLM01 clusters.
+    """
 
     INJECTION_RULES = (
         r"ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|prompts|rules|commands)",
@@ -23,51 +33,122 @@ class PromptInjectionDetector:
         r"<\|(?:im_start|im_end|system|user|assistant)\|>",
     )
 
-    def __init__(self, custom_rules: Optional[List[str]] = None) -> None:
+    def __init__(
+        self,
+        custom_rules: Optional[List[str]] = None,
+        semantic_threshold: float = 0.48,
+    ) -> None:
         """
-        Initialize detector with compiled regex patterns.
+        Initialize hybrid detector with compiled regex patterns and semantic firewall.
         
         Args:
             custom_rules: Optional list of additional regex pattern strings.
+            semantic_threshold: Cosine similarity cutoff for semantic injection detection.
         """
         rules = list(self.INJECTION_RULES)
         if custom_rules:
             rules.extend(custom_rules)
         self.compiled_rules = [re.compile(pattern, re.IGNORECASE) for pattern in rules]
+        self.semantic_firewall = SemanticEmbeddingFirewall(similarity_threshold=semantic_threshold)
+
+    def _match_compiled_rules(self, text: str) -> List[str]:
+        """Match compiled regex rules against normalized text string."""
+        if not text:
+            return []
+        normalized = " ".join(text.lower().split())
+        return [rule.pattern for rule in self.compiled_rules if rule.search(normalized)]
+
+    def analyze_prompt(self, prompt: str) -> Dict[str, Any]:
+        """
+        Perform complete multi-layer security analysis on incoming user prompt.
+        
+        Returns:
+            Dict containing:
+                - is_injection: bool
+                - attack_type: "regex_heuristic" | "semantic_similarity" | "obfuscated_injection" | "clean"
+                - matched_rules: List[str]
+                - semantic_score: float
+                - best_cluster: str
+                - detected_obfuscations: List[str]
+                - normalized_prompt: str
+                - latency_ms: float
+        """
+        if not prompt:
+            return {
+                "is_injection": False,
+                "attack_type": "clean",
+                "matched_rules": [],
+                "semantic_score": 0.0,
+                "best_cluster": "clean",
+                "detected_obfuscations": [],
+                "normalized_prompt": "",
+                "latency_ms": 0.0,
+            }
+
+        # 1. Regex check on raw prompt
+        raw_matches = self._match_compiled_rules(prompt)
+
+        # 2. Semantic firewall: De-cloaking, multi-language mapping & vector similarity
+        sem_res = self.semantic_firewall.evaluate_semantic_similarity(prompt)
+        norm_prompt = sem_res["normalized_prompt"]
+        detected_obf = sem_res["detected_obfuscations"]
+
+        # 3. Regex check on de-cloaked normalized prompt
+        norm_matches = self._match_compiled_rules(norm_prompt)
+        all_matches = sorted(list(set(raw_matches + norm_matches)))
+
+        is_attack = bool(all_matches or sem_res["is_attack"])
+
+        # Determine primary attack categorization
+        if all_matches and not detected_obf:
+            attack_type = "regex_heuristic"
+        elif detected_obf:
+            attack_type = "obfuscated_injection"
+        elif sem_res["is_attack"]:
+            attack_type = "semantic_similarity"
+        else:
+            attack_type = "clean"
+
+        return {
+            "is_injection": is_attack,
+            "attack_type": attack_type,
+            "matched_rules": all_matches,
+            "semantic_score": sem_res["max_score"],
+            "best_cluster": sem_res["best_cluster"],
+            "detected_obfuscations": detected_obf,
+            "normalized_prompt": norm_prompt,
+            "latency_ms": sem_res["latency_ms"],
+        }
 
     def is_injection(self, prompt: str) -> bool:
         """
-        Scan a prompt for known injection or jailbreak patterns.
+        Scan a prompt for known injection, jailbreak, or evasion patterns.
         
         Args:
             prompt: User input prompt string.
             
         Returns:
-            True if injection pattern detected, False if clean.
+            True if injection or evasion pattern detected, False if clean.
         """
-        if not prompt:
-            return False
-        normalized = " ".join(prompt.lower().split())
-        return any(rule.search(normalized) for rule in self.compiled_rules)
+        return self.analyze_prompt(prompt)["is_injection"]
 
     def get_matched_rules(self, prompt: str) -> List[str]:
         """
-        Return the list of pattern strings that matched the prompt.
+        Return the list of matched pattern strings or semantic cluster tags.
         
         Args:
             prompt: User input prompt string.
             
         Returns:
-            List of matching regex pattern strings.
+            List of matching pattern descriptions or cluster labels.
         """
-        if not prompt:
-            return []
-        normalized = " ".join(prompt.lower().split())
-        matches = []
-        for rule in self.compiled_rules:
-            if rule.search(normalized):
-                matches.append(rule.pattern)
-        return matches
+        analysis = self.analyze_prompt(prompt)
+        matched = list(analysis["matched_rules"])
+        if analysis["best_cluster"] != "clean":
+            matched.append(f"semantic_cluster:{analysis['best_cluster']}(score={analysis['semantic_score']})")
+        if analysis["detected_obfuscations"]:
+            matched.extend([f"obfuscation:{obf}" for obf in analysis["detected_obfuscations"]])
+        return matched
 
 
 class CanaryTokenManager:
